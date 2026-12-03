@@ -19,18 +19,19 @@ pub struct FileInfo {
 
 #[derive(Debug)]
 pub enum Target {
-    Less(LessOptions),
-    CustomPager(CustomPagerOptions),
+    DefaultPager(DefaultPagerOptions),
+    CustomPager(PagerCommand),
     Stdout,
 }
 
 #[derive(Debug)]
-pub struct LessOptions {
+pub struct DefaultPagerOptions {
     pub follow: bool,
+    pub pager: PagerCommand,
 }
 
 #[derive(Debug)]
-pub struct CustomPagerOptions {
+pub struct PagerCommand {
     pub command: String,
     pub args: Vec<String>,
 }
@@ -66,6 +67,7 @@ pub struct IoArgs {
     pub to_stdout: bool,
     pub follow: bool,
     pub pager: Option<String>,
+    pub system_pager: Option<String>,
     pub std_in_has_data: bool,
 }
 
@@ -111,28 +113,39 @@ fn get_target(args: &IoArgs, input: &Source) -> Result<Target, RoutingError> {
         return Ok(Target::CustomPager(custom_pager_options));
     }
 
-    let follow_mode = if args.exec.is_some() { true } else { args.follow };
+    let command = args
+        .system_pager
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("less");
 
-    Ok(Target::Less(LessOptions { follow: follow_mode }))
+    Ok(Target::DefaultPager(DefaultPagerOptions {
+        follow: args.exec.is_some() || args.follow,
+        pager: split_pager_command(command)?,
+    }))
 }
 
-fn split_custom_pager_command(raw_command: &str) -> Result<CustomPagerOptions, RoutingError> {
-    let raw_args = shell_words::split(raw_command).unwrap_or_default();
-
-    let Some((command, args)) = raw_args.split_first() else {
-        return Err(RoutingError::CouldNotParseCustomPagerCommand);
-    };
+fn split_custom_pager_command(raw_command: &str) -> Result<PagerCommand, RoutingError> {
+    let pager = split_pager_command(raw_command)?;
 
     // The pager only receives the temp file through the [FILE] placeholder
     // (see `io::presenter::pager`), so a command without one would spawn
     // with nothing to page.
-    if !args.iter().any(|arg| arg.contains("[FILE]")) {
+    if !pager.args.iter().any(|arg| arg.contains("[FILE]")) {
         return Err(RoutingError::MissingFilePlaceholder);
     }
 
-    Ok(CustomPagerOptions {
-        command: command.clone(),
-        args: args.to_vec(),
+    Ok(pager)
+}
+
+fn split_pager_command(raw_command: &str) -> Result<PagerCommand, RoutingError> {
+    let mut args = shell_words::split(raw_command)
+        .map_err(|_| RoutingError::CouldNotParseCustomPagerCommand)?
+        .into_iter();
+    let command = args.next().ok_or(RoutingError::CouldNotParseCustomPagerCommand)?;
+    Ok(PagerCommand {
+        command,
+        args: args.collect(),
     })
 }
 

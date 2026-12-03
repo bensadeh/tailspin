@@ -15,6 +15,7 @@ fn tspin() -> Command {
     let mut cmd = Command::cargo_bin("tspin").unwrap();
     cmd.env("XDG_CONFIG_HOME", EMPTY_CONFIG_DIR.path())
         .env_remove("TAILSPIN_PAGER")
+        .env_remove("PAGER")
         .env_remove("TAILSPIN_EXTRAS")
         .env_remove("TAILSPIN_THEME");
     cmd
@@ -121,12 +122,42 @@ fn highlight_flag_accepts_bright_colors() {
 
 #[test]
 fn custom_pager_receives_highlighted_file() {
-    let output = tspin().arg(FIXTURE).args(["--pager", "cat [FILE]"]).output().unwrap();
+    let output = tspin()
+        .arg(FIXTURE)
+        .env("TAILSPIN_PAGER", "missing-tailspin-pager [FILE]")
+        .args(["--pager", "cat [FILE]"])
+        .output()
+        .unwrap();
 
     assert!(output.status.success());
     let stdout = stdout_of(&output);
     assert!(stdout.contains("\x1b["), "pager output should be highlighted");
     assert!(stdout.contains("Starting server"));
+}
+
+#[cfg(unix)]
+#[test]
+fn standard_pager_receives_the_highlighted_file_after_its_arguments() {
+    let output = tspin().arg(FIXTURE).env("PAGER", "head -n 1").output().unwrap();
+
+    assert!(output.status.success());
+    let stdout = stdout_of(&output);
+    assert_eq!(stdout.lines().count(), 1);
+    assert!(stdout.contains("Starting server"));
+    assert!(stdout.contains("\x1b["));
+}
+
+#[test]
+fn tailspin_pager_overrides_the_standard_pager() {
+    let output = tspin()
+        .arg(FIXTURE)
+        .env("PAGER", "missing-system-pager")
+        .env("TAILSPIN_PAGER", "cat [FILE]")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    assert!(stdout_of(&output).contains("Starting server"));
 }
 
 #[test]
@@ -213,6 +244,7 @@ fn spawn_tspin(args: &[&str]) -> std::process::Child {
         .args(args)
         .env("XDG_CONFIG_HOME", EMPTY_CONFIG_DIR.path())
         .env_remove("TAILSPIN_PAGER")
+        .env_remove("PAGER")
         .env_remove("TAILSPIN_EXTRAS")
         .env_remove("TAILSPIN_THEME")
         .stdin(std::process::Stdio::null())
@@ -330,6 +362,7 @@ fn tspin_survives_sigint_while_pager_runs() {
         .args(["--pager", &pager])
         .env("XDG_CONFIG_HOME", EMPTY_CONFIG_DIR.path())
         .env_remove("TAILSPIN_PAGER")
+        .env_remove("PAGER")
         .env_remove("TAILSPIN_EXTRAS")
         .env_remove("TAILSPIN_THEME")
         .stdin(std::process::Stdio::null())
@@ -368,6 +401,7 @@ fn pager_killed_by_ctrl_c_is_a_quiet_quit() {
         .args(["--pager", "tail -f [FILE]"])
         .env("XDG_CONFIG_HOME", EMPTY_CONFIG_DIR.path())
         .env_remove("TAILSPIN_PAGER")
+        .env_remove("PAGER")
         .env_remove("TAILSPIN_EXTRAS")
         .env_remove("TAILSPIN_THEME")
         .stdin(std::process::Stdio::null())

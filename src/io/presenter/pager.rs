@@ -1,4 +1,4 @@
-use crate::io::routing::{CustomPagerOptions, LessOptions};
+use crate::io::routing::{DefaultPagerOptions, PagerCommand};
 use anyhow::Result;
 use shared_child::SharedChild;
 use std::path::Path;
@@ -13,8 +13,8 @@ pub struct Pager {
 }
 
 pub enum PagerOptions {
-    Less(LessOptions),
-    Custom(CustomPagerOptions),
+    Default(DefaultPagerOptions),
+    Custom(PagerCommand),
 }
 
 #[derive(Debug, Error)]
@@ -43,7 +43,7 @@ impl Pager {
         platform::ignore_sigint().map_err(PagerError::SignalSetup)?;
 
         let mut command = match &self.options {
-            PagerOptions::Less(less) => get_less_pager_command(less.follow, &self.path),
+            PagerOptions::Default(options) => get_default_pager_command(options, &self.path),
             PagerOptions::Custom(custom) => {
                 get_custom_pager_command(custom.command.clone(), custom.args.clone(), &self.path)
             }
@@ -89,21 +89,29 @@ impl PagerWaiter {
     }
 }
 
-fn get_less_pager_command(follow: bool, path: &Path) -> Command {
-    let mut args = vec![
-        "--ignore-case".to_string(),
-        "--RAW-CONTROL-CHARS".to_string(),
-        "--".to_string(), // End of option arguments
-    ];
+fn get_default_pager_command(options: &DefaultPagerOptions, path: &Path) -> Command {
+    let program = &options.pager.command;
+    let args = &options.pager.args;
+    let name = Path::new(program).file_name().unwrap_or_default();
+    let is_less = if cfg!(windows) {
+        name.eq_ignore_ascii_case("less") || name.eq_ignore_ascii_case("less.exe")
+    } else {
+        name == "less"
+    };
 
-    if follow {
-        args.insert(0, "+F".to_string());
+    let mut cmd = Command::new(program);
+    if is_less {
+        cmd.env("LESSSECURE", "1");
+        if options.follow {
+            cmd.arg("+F");
+        }
+        cmd.args(["--ignore-case", "--RAW-CONTROL-CHARS"]);
     }
-
-    let mut cmd = Command::new("less");
-
-    cmd.env("LESSSECURE", "1").args(&args).arg(path);
-
+    cmd.args(args);
+    if is_less && !args.iter().any(|arg| arg == "--") {
+        cmd.arg("--");
+    }
+    cmd.arg(path);
     cmd
 }
 
@@ -119,6 +127,28 @@ fn get_custom_pager_command(command: String, args: Vec<String>, path: &Path) -> 
 
 fn replace_file_placeholder(args: Vec<String>, path: &str) -> Vec<String> {
     args.into_iter().map(|arg| arg.replace("[FILE]", path)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn less_retains_follow_and_user_options_before_the_file() {
+        let options = DefaultPagerOptions {
+            follow: true,
+            pager: PagerCommand {
+                command: "less".into(),
+                args: vec!["-S".into(), "--".into()],
+            },
+        };
+        let cmd = get_default_pager_command(&options, Path::new("sample log"));
+
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["+F", "--ignore-case", "--RAW-CONTROL-CHARS", "-S", "--", "sample log"]
+        );
+    }
 }
 
 #[cfg(unix)]
