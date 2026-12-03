@@ -213,6 +213,7 @@ pub fn get_config() -> Result<FullConfig> {
         to_stdout: cli.to_stdout,
         follow: cli.follow,
         pager: cli.pager.clone(),
+        system_pager: std::env::var("PAGER").ok(),
         std_in_has_data,
     })?;
 

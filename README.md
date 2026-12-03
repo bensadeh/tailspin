@@ -374,7 +374,11 @@ To clear the filter, use <kbd>&</kbd> with no pattern.
 
 ### Custom pagers
 
-Set the `TAILSPIN_PAGER` environment variable to override the default pager.
+Tailspin uses `--pager` first, then `TAILSPIN_PAGER`, then `PAGER`, and defaults to `less`.
+Set `PAGER` to a program and any arguments, such as `PAGER="less -S"`.
+Tailspin appends the highlighted file as the last argument.
+
+With `--pager` or `TAILSPIN_PAGER`, you choose where to pass the file.
 The command must include the string **[FILE]** which will be replaced with the file path internally.
 
 For example:

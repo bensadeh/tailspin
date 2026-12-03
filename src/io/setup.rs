@@ -42,7 +42,7 @@ fn get_reader(input: Source) -> Result<Reader> {
 
 fn get_writer_and_presenter(output: Target) -> Result<(Writer, Presenter)> {
     let pager_opts = match output {
-        Target::Less(opts) => PagerOptions::Less(opts),
+        Target::DefaultPager(opts) => PagerOptions::Default(opts),
         Target::CustomPager(opts) => PagerOptions::Custom(opts),
         Target::Stdout => return Ok((Writer::Stdout(StdoutWriter::new()), Presenter::Stdout)),
     };

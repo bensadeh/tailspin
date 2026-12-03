@@ -149,6 +149,12 @@ Every value in the output is a default: copy it to \fB~/.config/tailspin/theme.t
 .RE
 .SH "ENVIRONMENT VARIABLES"
 .sp
+\fBPAGER\fP
+.RS 4
+Set the pager command and arguments. The highlighted file is passed as the last argument.
+Tailspin uses this when neither \fB\-\-pager\fP nor \fBTAILSPIN_PAGER\fP is set, and defaults to \fBless\fP.
+.RE
+.sp
 \fBTAILSPIN_PAGER\fP
 .RS 4
 Set the \fITAILSPIN_PAGER\fP environment variable to override the default pager.
