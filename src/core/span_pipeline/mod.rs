@@ -74,10 +74,43 @@ impl Pipeline {
                 s.collector.drain_into(&mut s.all_spans, priority);
             }
 
+            // Input that already carries colour must be left alone. A finder
+            // matching inside an escape sequence splits it, which aborts the
+            // sequence and turns part of it into visible text.
+            if input.as_bytes().contains(&0x1b) {
+                let sgr = sgr_ranges(input);
+                s.all_spans
+                    .retain(|span| !sgr.iter().any(|&(start, end)| span.start < end && start < span.end));
+            }
+
             let resolved = merge_spans(input.len(), &s.all_spans);
             render(input, &resolved, &self.palette)
         })
     }
+}
+
+/// Byte ranges of the ANSI SGR sequences (`ESC [ <params> m`) in `input`.
+///
+/// Scan is linear and only runs for input that contains an escape character.
+fn sgr_ranges(input: &str) -> Vec<(usize, usize)> {
+    let bytes = input.as_bytes();
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == 0x1b && bytes[i + 1] == b'[' {
+            let mut j = i + 2;
+            while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b';') {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'm' {
+                ranges.push((i, j + 1));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    ranges
 }
 
 #[cfg(test)]
@@ -383,5 +416,29 @@ mod tests {
         let readable = result.to_string().convert_escape_codes();
         // The 42 is still highlighted; ANSI codes are treated as opaque text
         assert!(readable.contains("[cyan]42[reset]"));
+    }
+
+    #[test]
+    fn escape_sequences_in_the_input_are_left_alone() {
+        let mut palette = Palette::new();
+        let number = cyan_number(&mut palette);
+        let highlighter = Pipeline::new(vec![Box::new(number)], palette);
+
+        let input = "\x1b[1;32mOK\x1b[0m";
+        let result = highlighter.apply(input);
+        assert_eq!(result, input);
+    }
+
+    #[test]
+    fn text_after_an_escape_sequence_is_still_highlighted() {
+        let mut palette = Palette::new();
+        let number = cyan_number(&mut palette);
+        let highlighter = Pipeline::new(vec![Box::new(number)], palette);
+
+        let result = highlighter.apply("\x1b[38;5;196mRED\x1b[0m code 42");
+        assert_eq!(
+            result.to_string().convert_escape_codes(),
+            "\x1b[38;5;196mRED[reset] code [cyan]42[reset]"
+        );
     }
 }
