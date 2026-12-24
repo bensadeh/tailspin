@@ -77,6 +77,28 @@ fn stdin_edge_inputs_roundtrip() {
 }
 
 #[test]
+fn already_colored_input_keeps_its_colors() {
+    let cases = [
+        ("\u{1b}[32mINFO\u{1b}[0m hello", "\u{1b}[32mINFO\u{1b}[0m hello"),
+        (
+            "\u{1b}[32minfo 42 \u{1b}[39m: listening on port 8080",
+            "\u{1b}[32minfo 42 \u{1b}[39m: listening on port \u{1b}[36m8080\u{1b}[0m",
+        ),
+        (
+            "\u{1b}[31mred \u{1b}[1mbold \u{1b}[22m still red 42 \u{1b}[39m",
+            "\u{1b}[31mred \u{1b}[1mbold \u{1b}[22m still red 42 \u{1b}[39m",
+        ),
+    ];
+
+    for (input, expected) in cases {
+        let output = tspin().write_stdin(input).output().unwrap();
+
+        assert!(output.status.success());
+        assert_eq!(stdout_of(&output).trim_end_matches('\n'), expected, "input: {input:?}");
+    }
+}
+
+#[test]
 fn disabling_the_keywords_group_turns_off_builtin_keywords() {
     let output = tspin()
         .args(["--disable", "keywords"])

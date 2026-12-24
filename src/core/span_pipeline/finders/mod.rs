@@ -2,7 +2,7 @@
 //! takes the finder's config plus the pipeline's `Palette`, interns each
 //! configured style once, and keeps the returned `StyleId` handles — style
 //! resolution happens here so the per-line hot path never looks anything up.
-//! `find_spans` scans the original unstyled input and pushes
+//! `find_spans` scans the visible text of the input and pushes
 //! `(start, end, style)` byte ranges into the `Collector`; finders never see
 //! each other's spans. `number.rs` is the minimal example.
 

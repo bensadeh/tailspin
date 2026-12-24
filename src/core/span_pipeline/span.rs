@@ -1,8 +1,9 @@
 use super::palette::StyleId;
 
-/// A styled region within the original input text.
+/// A styled region of text.
 ///
-/// `start` and `end` are byte offsets into the original unstyled input.
+/// `start` and `end` are byte offsets: into the visible text when a finder
+/// produces the span, into the input by the time it reaches merge.
 /// Invariant: `start < end`, offsets are valid UTF-8 boundaries.
 ///
 /// `priority` is the index of the finder that produced the span; lower numbers
@@ -105,7 +106,7 @@ impl Collector {
 
 /// Trait for highlighters in the span-based pipeline.
 ///
-/// Implementations run on the original unstyled input and push spans
+/// Implementations run on the visible text of the input and push spans
 /// into the collector.
 pub(crate) trait Finder: std::fmt::Debug + Sync + Send + BoxedCloneFinder {
     fn find_spans(&self, input: &str, collector: &mut Collector);

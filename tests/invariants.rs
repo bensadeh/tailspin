@@ -1,11 +1,12 @@
-//! Property tests for the pipeline's text-preservation invariant: stripping
-//! the ANSI codes from highlighted output recovers the input, except that a
-//! background-styled keyword surviving merge intact gains one padding space
-//! on each side (a "badge").
+//! Property tests for the pipeline's preservation invariants. The text
+//! survives: stripping the ANSI codes from input and output leaves the same
+//! text, except that a background-styled keyword surviving merge intact gains
+//! one padding space on each side (a "badge"). Regions the input has already
+//! colored survive byte-for-byte, codes included.
 //!
-//! The first property uses a badge-free configuration and demands the input
-//! back byte-for-byte; the second enables badges and checks, space-
-//! insensitively, that nothing but spaces changed.
+//! The first property uses a badge-free configuration and compares the text
+//! byte-for-byte; the second enables badges and checks, space-insensitively,
+//! that nothing but spaces changed; the third looks for the colored regions.
 
 use proptest::prelude::*;
 use std::sync::LazyLock;
@@ -45,14 +46,14 @@ fn full_highlighter(keyword_style: Style) -> Highlighter {
 static PLAIN: LazyLock<Highlighter> = LazyLock::new(|| full_highlighter(Style::new().fg(Color::Red)));
 static BADGED: LazyLock<Highlighter> = LazyLock::new(|| full_highlighter(Style::new().fg(Color::White).on(Color::Red)));
 
-/// Removes every SGR sequence (`ESC [ ... m`) the renderer emits.
-fn strip_sgr(styled: &str) -> String {
+/// Removes every SGR (`ESC [ ... m`) and erase-line (`ESC [ K`) sequence.
+fn strip_ansi(styled: &str) -> String {
     let mut out = String::with_capacity(styled.len());
     let mut rest = styled;
     while let Some(esc) = rest.find('\x1b') {
         out.push_str(&rest[..esc]);
         let tail = &rest[esc..];
-        let end = tail.find('m').expect("unterminated SGR sequence");
+        let end = tail.find(['m', 'K']).expect("unterminated escape sequence");
         rest = &tail[end + 1..];
     }
     out.push_str(rest);
@@ -100,24 +101,98 @@ fn fragment() -> impl Strategy<Value = String> {
     ]
 }
 
-fn line() -> impl Strategy<Value = String> {
+/// Styles whose opening or closing code tailspin never emits, so finding one
+/// in the output means it came from the input.
+const REGION_STYLES: &[(&str, &str)] = &[
+    ("\x1b[92m", "\x1b[0m"),
+    ("\x1b[0;92m", "\x1b[m"),
+    ("\x1b[32m", "\x1b[39m"),
+    ("\x1b[1m", "\x1b[22m"),
+    ("\x1b[1;91m", "\x1b[0m"),
+    ("\x1b[104m", "\x1b[49m"),
+    ("\x1b[38;5;0m", "\x1b[39m"),
+    ("\x1b[38;2;0;1;22m", "\x1b[0m"),
+    ("\x1b[38:5:196m", "\x1b[39m"),
+    ("\x1b[31mred \x1b[1mbold \x1b[22m", "\x1b[39m"),
+    ("\x1b[01;31m\x1b[K", "\x1b[m\x1b[K"),
+];
+
+#[derive(Debug, Clone)]
+enum Piece {
+    Plain(String),
+    Colored(String),
+}
+
+impl Piece {
+    fn as_str(&self) -> &str {
+        match self {
+            Piece::Plain(text) | Piece::Colored(text) => text,
+        }
+    }
+}
+
+fn colored_region() -> impl Strategy<Value = String> {
     (
-        prop::collection::vec(fragment(), 0..12),
-        prop::sample::select(&[" ", "\n"]),
+        prop::sample::select(REGION_STYLES),
+        prop::collection::vec(fragment(), 1..4),
     )
-        .prop_map(|(fragments, separator)| fragments.join(separator))
+        .prop_map(|((open, close), fragments)| format!("{open}{}{close}", fragments.join(" ")))
+}
+
+fn piece() -> impl Strategy<Value = Piece> {
+    prop_oneof![
+        3 => fragment().prop_map(Piece::Plain),
+        1 => colored_region().prop_map(Piece::Colored),
+    ]
+}
+
+#[derive(Debug, Clone)]
+struct Line {
+    text: String,
+    colored_regions: Vec<String>,
+}
+
+fn line() -> impl Strategy<Value = Line> {
+    (
+        prop::collection::vec(piece(), 0..12),
+        prop::sample::select(&["", " ", "\n"]),
+    )
+        .prop_map(|(pieces, separator)| Line {
+            text: pieces.iter().map(Piece::as_str).collect::<Vec<_>>().join(separator),
+            colored_regions: pieces
+                .into_iter()
+                .filter_map(|piece| match piece {
+                    Piece::Plain(_) => None,
+                    Piece::Colored(region) => Some(region),
+                })
+                .collect(),
+        })
 }
 
 proptest! {
     #[test]
-    fn stripping_ansi_recovers_the_input(input in line()) {
-        let output = PLAIN.apply(&input);
-        prop_assert_eq!(strip_sgr(&output), input);
+    fn highlighting_preserves_the_text(line in line()) {
+        let output = PLAIN.apply(&line.text);
+        prop_assert_eq!(strip_ansi(&output), strip_ansi(&line.text));
     }
 
     #[test]
-    fn badge_padding_only_ever_adds_spaces(input in line()) {
-        let output = BADGED.apply(&input);
-        prop_assert_eq!(strip_sgr(&output).replace(' ', ""), input.replace(' ', ""));
+    fn badge_padding_only_ever_adds_spaces(line in line()) {
+        let output = BADGED.apply(&line.text);
+        prop_assert_eq!(strip_ansi(&output).replace(' ', ""), strip_ansi(&line.text).replace(' ', ""));
+    }
+
+    #[test]
+    fn already_colored_regions_survive_unchanged(line in line()) {
+        for highlighter in [&PLAIN, &BADGED] {
+            let output = highlighter.apply(&line.text);
+            let mut rest = &*output;
+
+            for region in &line.colored_regions {
+                let found = rest.find(region.as_str());
+                prop_assert!(found.is_some(), "{region:?} is missing from {rest:?}");
+                rest = &rest[found.unwrap() + region.len()..];
+            }
+        }
     }
 }

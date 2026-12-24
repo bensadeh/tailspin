@@ -1,6 +1,7 @@
 pub(crate) mod finders;
 pub(crate) mod merge;
 pub(crate) mod palette;
+pub(crate) mod precolored;
 pub(crate) mod render;
 pub(crate) mod span;
 
@@ -9,6 +10,7 @@ use std::cell::RefCell;
 
 use merge::merge_spans;
 use palette::Palette;
+use precolored::Precolored;
 use render::render;
 use span::{Collector, Finder, Span};
 
@@ -36,7 +38,8 @@ thread_local! {
 
 /// Span-based highlighter pipeline.
 ///
-/// All finders run on the original unstyled input and produce spans.
+/// All finders run on the visible text of the input and produce spans, which
+/// are kept out of any region the input has already colored.
 /// A merge step resolves overlaps by priority, and a single render pass
 /// produces the ANSI-colored output. Spans carry interned style ids; the
 /// palette maps them back to precomputed ANSI prefixes at render time.
@@ -53,6 +56,9 @@ impl Pipeline {
 
     /// Apply all finders sequentially, merge, render.
     pub(crate) fn apply<'a>(&self, input: &'a str) -> Cow<'a, str> {
+        let precolored = Precolored::parse(input);
+        let text = precolored.as_ref().map_or(input, Precolored::visible);
+
         SCRATCH.with_borrow_mut(|s| {
             // Reset all scratch state up front. The collector is normally left
             // empty by `drain_into` at the end of each finder's iteration, but
@@ -70,8 +76,12 @@ impl Pipeline {
                 #[allow(clippy::cast_possible_truncation)]
                 let priority = priority as u16;
 
-                finder.find_spans(input, &mut s.collector);
+                finder.find_spans(text, &mut s.collector);
                 s.collector.drain_into(&mut s.all_spans, priority);
+            }
+
+            if let Some(precolored) = &precolored {
+                s.all_spans = s.all_spans.iter().flat_map(|&span| precolored.to_input(span)).collect();
             }
 
             let resolved = merge_spans(input.len(), &s.all_spans);
@@ -83,9 +93,10 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::config::{KeywordConfig, NumberConfig, QuoteConfig};
+    use crate::core::config::{KeyValueConfig, KeywordConfig, NumberConfig, QuoteConfig};
     use crate::core::tests::escape_code_converter::ConvertEscapeCodes;
     use crate::style::{Color, Style};
+    use finders::key_value::KeyValueFinder;
     use finders::keyword::KeywordFinder;
     use finders::number::NumberFinder;
     use finders::quote::QuoteFinder;
@@ -370,18 +381,111 @@ mod tests {
         assert_eq!(result.to_string().convert_escape_codes(), "INFOWARN");
     }
 
-    #[test]
-    fn ansi_input_passes_through() {
-        // Pre-styled input: finders won't match inside ANSI codes,
-        // but the pipeline should not panic or corrupt output
+    fn highlight_numbers(input: &str) -> String {
         let mut palette = Palette::new();
         let number = cyan_number(&mut palette);
-        let highlighter = Pipeline::new(vec![Box::new(number)], palette);
 
-        let input = "\x1b[31mhello\x1b[0m 42";
-        let result = highlighter.apply(input);
-        let readable = result.to_string().convert_escape_codes();
-        // The 42 is still highlighted; ANSI codes are treated as opaque text
-        assert!(readable.contains("[cyan]42[reset]"));
+        Pipeline::new(vec![Box::new(number)], palette).apply(input).into_owned()
+    }
+
+    #[test]
+    fn already_colored_regions_come_out_unchanged() {
+        let inputs = [
+            "\x1b[32mstatus 42 ok \x1b[0m",
+            "\x1b[0;32mstatus 42 ok \x1b[0m",
+            "\x1b[38;5;196mindexed 42\x1b[0m",
+            "\x1b[38;5;0mindex zero 42\x1b[0m",
+            "\x1b[38;2;0;0;0mtruecolor 42\x1b[0m",
+            "\x1b[38:5:196mcolon form 42\x1b[0m",
+            "\x1b[31mred \x1b[1mbold \x1b[22m still red 42 \x1b[39m",
+            "\x1b[1;31mbold red \x1b[39m still bold 42 \x1b[22m",
+            "\x1b[31mnever closed 42 and 43",
+        ];
+
+        for input in inputs {
+            assert_eq!(highlight_numbers(input), input);
+        }
+    }
+
+    #[test]
+    fn text_after_an_already_colored_region_is_highlighted() {
+        let styles = [
+            ("\x1b[32m", "\x1b[0m"),
+            ("\x1b[32m", "\x1b[m"),
+            ("\x1b[32m", "\x1b[39m"),
+            ("\x1b[0;32m", "\x1b[0m"),
+            ("\x1b[1;31m", "\x1b[0m"),
+            ("\x1b[1m", "\x1b[22m"),
+            ("\x1b[44m", "\x1b[49m"),
+            ("\x1b[38;5;1m", "\x1b[39m"),
+            ("\x1b[38;2;1;2;3m", "\x1b[39m"),
+            ("\x1b[38:5:196m", "\x1b[39m"),
+            ("\x1b[31mred \x1b[1mbold \x1b[22m", "\x1b[39m"),
+        ];
+
+        for (open, close) in styles {
+            assert_eq!(
+                highlight_numbers(&format!("{open}info 42{close}: port 8080")),
+                format!("{open}info 42{close}: port \x1b[36m8080\x1b[0m")
+            );
+        }
+    }
+
+    #[test]
+    fn escape_sequences_do_not_hide_word_boundaries() {
+        assert_eq!(
+            highlight_numbers("\x1b[33mport=\x1b[0m8080"),
+            "\x1b[33mport=\x1b[0m\x1b[36m8080\x1b[0m"
+        );
+        assert_eq!(
+            highlight_numbers("\x1b[01;31m\x1b[Kport=\x1b[m\x1b[K8080"),
+            "\x1b[01;31m\x1b[Kport=\x1b[m\x1b[K\x1b[36m8080\x1b[0m"
+        );
+    }
+
+    #[test]
+    fn line_start_is_not_moved_by_a_colored_region() {
+        let mut palette = Palette::new();
+        let key_value = KeyValueFinder::new(
+            KeyValueConfig {
+                key: Style::new().fg(Color::Red),
+                separator: Style::new().fg(Color::Yellow),
+            },
+            &mut palette,
+        );
+        let highlighter = Pipeline::new(vec![Box::new(key_value)], palette);
+
+        assert_eq!(
+            highlighter.apply("\x1b[36mweb: \x1b[0mkey=value"),
+            "\x1b[36mweb: \x1b[0m\x1b[31mkey\x1b[0m\x1b[33m=\x1b[0mvalue"
+        );
+        assert_eq!(
+            highlighter.apply("\x1b[36mweb:\x1b[0mkey=value"),
+            "\x1b[36mweb:\x1b[0mkey=value"
+        );
+    }
+
+    #[test]
+    fn reset_inside_a_match_does_not_end_its_color() {
+        let mut palette = Palette::new();
+        let quote = yellow_quote(&mut palette);
+        let highlighter = Pipeline::new(vec![Box::new(quote)], palette);
+
+        assert_eq!(
+            highlighter.apply("\"foo \x1b[0mbar\""),
+            "\x1b[33m\"foo \x1b[0m\x1b[0m\x1b[33mbar\"\x1b[0m"
+        );
+    }
+
+    #[test]
+    fn badge_cut_by_a_colored_region_loses_its_padding() {
+        let mut palette = Palette::new();
+        let keyword = keyword(&[kw(&["ERROR NOW"], Style::new().on(Color::Red))], &mut palette);
+        let highlighter = Pipeline::new(vec![Box::new(keyword)], palette);
+
+        assert_eq!(
+            highlighter.apply("\x1b[32mERROR\x1b[0m NOW"),
+            "\x1b[32mERROR\x1b[0m\x1b[41m NOW\x1b[0m"
+        );
     }
 }

@@ -6,6 +6,10 @@
 
 - Restyled and clarified the `--help` output
 
+### Fixed
+
+- Text that is already colored in the input keeps its colors
+
 ## 7.0.0
 
 This release marks almost four years since the first version of `tailspin`. Since then, there have been many changes and
